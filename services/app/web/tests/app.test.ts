@@ -65,7 +65,7 @@ describe("pages", () => {
 				'<a href="https://devhunt.org/tool/readme-score" target="_blank" rel="noopener" title="README Score on DevHunt"><img src="https://devhunt.org/badge/readme-score.svg" alt="README Score - Featured on DevHunt" width="220" height="54" loading="lazy"></a>',
 			);
 			expect(footer).toContain(
-				"no AI, no JavaScript, no cookies, nothing stored",
+				"no AI, no JavaScript, no cookies, your README is never stored",
 			);
 			expect(res.headers.get("content-security-policy")).toContain(
 				"img-src 'self' https://flisk.si https://api.producthunt.com https://devhunt.org;",
@@ -154,6 +154,42 @@ describe("pages", () => {
 		const res = await app.request("/ACME/RowCount.git");
 		expect(res.status).toBe(301);
 		expect(res.headers.get("location")).toBe("/acme/rowcount");
+	});
+
+	it("redirects a full GitHub address after the prefix to /owner/repo", async () => {
+		for (const path of [
+			"/github.com/acme/rowcount",
+			"/www.github.com/acme/rowcount",
+			"/https://github.com/acme/rowcount",
+			"/http://github.com/acme/rowcount",
+			"/https://www.github.com/acme/rowcount",
+			"/https://github.com/acme/rowcount.git",
+			"/https://github.com/acme/rowcount/",
+			"/https://github.com/acme/rowcount/tree/main/src",
+			"/https://github.com/acme/rowcount/blob/main/README.md",
+			"/github.com/acme/rowcount/blob/main/README.md",
+			"/https%3A//github.com/acme/rowcount",
+		]) {
+			const res = await app.request(path);
+			expect(res.status).toBe(301);
+			expect(res.headers.get("location")).toBe("/acme/rowcount");
+		}
+		const typed = await app.request("/github.com/acme/rowcount?type=cli");
+		expect(typed.headers.get("location")).toBe("/acme/rowcount?type=cli");
+	});
+
+	it("answers 404, not an error, for another host or a broken address", async () => {
+		for (const path of [
+			"/https://gitlab.com/acme/rowcount",
+			"/gitlab.com/acme/rowcount",
+			"/https://github.com.evil.test/acme/rowcount",
+			"/https://github.com/acme",
+			"/https://github.com/",
+			"/github.com/acme/rowcount%E0%A4%A",
+		]) {
+			const res = await app.request(path);
+			expect(res.status).toBe(404);
+		}
 	});
 
 	it("explains a repository it cannot find, with the paste form open", async () => {
@@ -397,11 +433,11 @@ describe("prompts", () => {
 				method: "prompts/get",
 				params: {
 					name: "improve_my_readme",
-					arguments: { repo: "flisk-sh/flisk" },
+					arguments: { repo: "flisk-sh/flisk-cli" },
 				},
 			})
 		).json();
-		expect(got.result.messages[0].content.text).toContain("flisk-sh/flisk");
+		expect(got.result.messages[0].content.text).toContain("flisk-sh/flisk-cli");
 		expect(got.result.messages[0].content.text).toContain("score_readme");
 	});
 
@@ -438,4 +474,17 @@ describe("public page caching", () => {
 			expect(fake.calls).toEqual([]);
 		},
 	);
+});
+
+describe("not-found page", () => {
+	it("returns a small 404 body under 4 KB with noindex and a link home, without the full site shell", async () => {
+		const res = await app.request("/nope-xyz");
+		expect(res.status).toBe(404);
+		const body = await res.text();
+		expect(Buffer.byteLength(body, "utf8")).toBeLessThan(4096);
+		expect(body).toContain("noindex");
+		expect(body).toContain('href="/"');
+		expect(body).not.toContain("skip-link");
+		expect(body).not.toContain("flisk-bar");
+	});
 });

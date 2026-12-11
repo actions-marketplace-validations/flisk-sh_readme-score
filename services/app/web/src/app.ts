@@ -18,7 +18,7 @@ import {
 	TtlCache,
 } from "./guard";
 import { type Loaded, RepoLoader } from "./loader";
-import { handleMcp, readmeTools } from "./mcp";
+import { handleMcp, logFailure, readmeTools } from "./mcp";
 import {
 	aboutPage,
 	badge,
@@ -51,6 +51,14 @@ export const MAX_PASTE_BYTES = 512 * 1024;
 export const SCORE_CACHE_MS = 5 * 60 * 1000;
 export const SCORE_CACHE_ENTRIES = 200;
 
+const BADGE_FRESH_SECONDS = 3600;
+const BADGE_STORED_SECONDS = 86400;
+const BADGE_MISSING_SECONDS = 120;
+const BADGE_FRESH_UNTIL = "x-readme-score-fresh-until";
+const BADGE_PENDING_CACHE_CONTROL = "public, max-age=15, s-maxage=15";
+const BADGE_CACHE_CONTROL =
+	"public, max-age=300, s-maxage=3600, stale-while-revalidate=60";
+
 /** A stable, dependency-free entity tag for a JSON body. */
 const etagOf = (body: string) => {
 	let hash = 2166136261;
@@ -71,6 +79,8 @@ export interface AppOptions {
 	builtAt?: Date;
 	/** How to reach GitHub: a token, and a fetch to replace in tests. */
 	github?: GitHubOptions;
+	/** The Worker's shared Cache API store. The standalone server scores badges on demand. */
+	badgeCache?: Pick<Cache, "match" | "put">;
 }
 
 /** The icons and the social card from assets.generated.ts, decoded once. tests/seo.test.ts fails on a missing one. */
@@ -99,7 +109,14 @@ export function createApp(options: AppOptions = {}) {
 		options.github?.website === false ? {} : (options.github?.website ?? {});
 	const loader = new RepoLoader(options.github);
 	const scoreCache = new TtlCache<Report>(SCORE_CACHE_MS, SCORE_CACHE_ENTRIES);
+	const { badgeCache } = options;
+	const refreshingBadges = new Set<string>();
 	const app = new Hono();
+	// Hono's own handler prints the error and its stack, which can hold what someone sent.
+	app.onError((_, c) => {
+		logFailure("uncaught");
+		return c.text("Internal Server Error", 500);
+	});
 
 	/**
 	 * The site address without the trailing slash: publicUrl when set (online), else this request's own origin and the
@@ -257,12 +274,12 @@ export function createApp(options: AppOptions = {}) {
 			llmsTxt(baseOf(c), [
 				{
 					name: "Score a repository",
-					path: "flisk-sh/flisk",
+					path: "flisk-sh/flisk-cli",
 					note: "put the GitHub owner and repository in the address",
 				},
 				{
 					name: "JSON API",
-					path: "api/score?repo=flisk-sh/flisk",
+					path: "api/score?repo=flisk-sh/flisk-cli",
 					note: "the same report as JSON; POST {readme} for Markdown",
 				},
 				{
@@ -429,22 +446,77 @@ export function createApp(options: AppOptions = {}) {
 			`${c.req.param("owner")}/${c.req.param("file").replace(/\.svg$/, "")}`,
 		);
 		if (!spec) return c.notFound();
-		const r = await scoreSpec(c, spec);
-		return c.body(
-			badge(r === undefined || r instanceof GitHubError ? null : r),
-			200,
-			{
+		const respond = (svg: string, cacheControl: string) =>
+			c.body(svg, 200, {
 				"content-type": "image/svg+xml",
-				// Short when the score is unknown, so the badge shows it once GitHub answers.
-				"cache-control": `public, max-age=${r === undefined || r instanceof GitHubError ? 300 : 3600}`,
-			},
+				"cache-control": cacheControl,
+			});
+		if (!badgeCache) {
+			const result = await scoreSpec(c, spec);
+			const report = result instanceof GitHubError ? undefined : result;
+			return respond(
+				badge(report ?? null),
+				`public, max-age=${report ? 3600 : 300}`,
+			);
+		}
+
+		// Cache only the rendered public badge, with the same key across queries and GitHub name casing.
+		const key = new URL(
+			`/__readme-score-cache/badge/v1/${spec.owner.toLowerCase()}/${spec.name.toLowerCase()}`,
+			c.req.url,
+		).href;
+		const stored = await badgeCache.match(key).catch(() => undefined);
+		const svg = await stored?.text().catch(() => undefined);
+		const fresh =
+			Boolean(svg) &&
+			Number(stored?.headers.get(BADGE_FRESH_UNTIL)) > Date.now();
+
+		if (!fresh && !refreshingBadges.has(key)) {
+			const ctx = c.executionCtx;
+			refreshingBadges.add(key);
+			ctx.waitUntil(
+				scoreSpec(c, spec)
+					.then((result) => {
+						// A transient failure or an unavailable read slot cannot replace a usable old badge.
+						if (
+							!result ||
+							(result instanceof GitHubError && result.status === 503)
+						)
+							return;
+						const report = result instanceof GitHubError ? null : result;
+						const freshSeconds = report
+							? BADGE_FRESH_SECONDS
+							: BADGE_MISSING_SECONDS;
+						return badgeCache.put(
+							key,
+							new Response(badge(report), {
+								headers: {
+									"cache-control": `public, max-age=${report ? BADGE_STORED_SECONDS : BADGE_MISSING_SECONDS}`,
+									[BADGE_FRESH_UNTIL]: String(Date.now() + freshSeconds * 1000),
+									"x-readme-score-known": report ? "1" : "0",
+								},
+							}),
+						);
+					})
+					.catch(() => undefined)
+					.finally(() => {
+						refreshingBadges.delete(key);
+					}),
+			);
+		}
+
+		return respond(
+			svg ?? badge(null),
+			fresh && stored?.headers.get("x-readme-score-known") === "1"
+				? BADGE_CACHE_CONTROL
+				: BADGE_PENDING_CACHE_CONTROL,
 		);
 	});
 	const tools = readmeTools(async (args) => {
 		const type = typeParam(args.type);
 		if (args.readme) {
 			if (args.readme.length > MAX_PASTE_BYTES)
-				return { error: "readme is larger than 512 KB." };
+				return { error: "readme is larger than 512 KB.", code: "too_large" };
 			const site = args.website
 				? await fetchWebsite(args.website, websiteOptions)
 				: undefined;
@@ -462,10 +534,11 @@ export function createApp(options: AppOptions = {}) {
 			return {
 				error:
 					"repo must be a GitHub repository: owner/name or its github.com address.",
+				code: "bad_repo",
 			};
 		const r = await loader.get(spec);
-		if (r === undefined) return { error: busy };
-		if (r instanceof GitHubError) return { error: r.message };
+		if (r === undefined) return { error: busy, code: "busy" };
+		if (r instanceof GitHubError) return { error: r.message, code: r.code };
 		const report = score({ ...r, ...(type ? { type } : {}) });
 		return summarize(
 			report,
@@ -547,6 +620,28 @@ export function createApp(options: AppOptions = {}) {
 	app.get(`/${OWNER}/${REPO}`, repoPage);
 	app.get(`/${OWNER}/${REPO}/tree/:ref{.+}`, repoPage);
 
-	app.notFound((c) => c.html(notFoundPage(baseOf(c)), 404));
+	// A full GitHub address after the prefix (/github.com/owner/repo, /https://www.github.com/owner/repo.git,
+	// /http://github.com/owner/repo/tree/main) goes to the canonical /owner/repo address (owner and repo only, whatever follows is dropped).
+	app.notFound((c) => {
+		if (c.req.method === "GET" || c.req.method === "HEAD") {
+			const url = new URL(c.req.url);
+			let path = url.pathname.replace(/^\/+/, "");
+			try {
+				path = decodeURIComponent(path);
+			} catch {}
+			if (/^(?:https?:\/+)?(?:www\.)?github\.com\//i.test(path)) {
+				const spec = parseRepo(path.replace(/^(https?:)\/+/i, "$1//"));
+				// Rebuilt from the validated owner and name, keeping only a known ?type=, so the redirect never carries raw input.
+				if (spec) {
+					const type = typeParam(c.req.query("type"));
+					return c.redirect(
+						`${rootOf(c)}/${specPath({ owner: spec.owner, name: spec.name })}${type ? `?type=${type}` : ""}`,
+						301,
+					);
+				}
+			}
+		}
+		return c.html(notFoundPage(baseOf(c)), 404);
+	});
 	return app;
 }

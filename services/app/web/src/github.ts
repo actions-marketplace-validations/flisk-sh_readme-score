@@ -1,6 +1,6 @@
 // Reads a public GitHub repository for the checks: the commit, the file tree, the README, the package manifests, the
-// llms.txt files and the translated READMEs, all at one commit, so a report names exactly what it scored. Three API
-// calls per repository (the repo, the commit, the tree); files come from raw.githubusercontent.com, which the API rate
+// llms.txt files and the translated READMEs, all at one commit, so a report names exactly what it scored. Two API
+// calls per repository (the repo metadata and the tree in parallel); files come from raw.githubusercontent.com, which the API rate
 // limit does not count. Only those two hosts are fetched, and owner, repository and ref are checked against GitHub's
 // own name rules first, so an address cannot send the server anywhere else.
 
@@ -75,6 +75,12 @@ export class GitHubError extends Error {
 		readonly status: 404 | 422 | 503,
 		/** True when GitHub's API limit for this server is used up, so the raw files are read instead. */
 		readonly rateLimited = false,
+		/** What the log records for this failure. Fixed words only: never a repository name or a message. */
+		readonly code: string = rateLimited
+			? "rate_limit"
+			: { 404: "not_found", 422: "no_readme", 503: "github_unavailable" }[
+					status
+				],
 	) {
 		super(message);
 	}
@@ -156,6 +162,11 @@ export async function loadRepo(
 	try {
 		return await loadFromApi(spec, options);
 	} catch (e) {
+		// A link to a folder (/tree/main/docs) parses as the ref "main/docs". Only main and master are retried: git
+		// allows no branch below an existing one, and any other first part could name a different branch.
+		const folder = /^(main|master)\//.exec(spec.ref ?? "");
+		if (folder && e instanceof GitHubError && e.status === 404)
+			return loadRepo({ ...spec, ref: folder[1] }, options);
 		if (e instanceof GitHubError && e.rateLimited)
 			return loadFromRaw(spec, options);
 		throw e;
@@ -290,28 +301,26 @@ async function loadFromApi(
 		(await (await call(`${API}${path}`, accept)).json()) as T;
 
 	const base = `/repos/${spec.owner}/${spec.name}`;
-	const repo = await api<{
-		name: string;
-		owner: { login: string };
-		default_branch: string;
-		description: string | null;
-		homepage?: string | null;
-	}>(base);
+	const [repo, tree] = await Promise.all([
+		api<{
+			name: string;
+			owner: { login: string };
+			default_branch: string;
+			description: string | null;
+			homepage?: string | null;
+		}>(base),
+		api<{
+			sha: string;
+			tree: { path: string; type: string }[];
+			truncated: boolean;
+		}>(
+			`${base}/git/trees/${encodeURIComponent(spec.ref ?? "HEAD")}?recursive=1`,
+		),
+	]);
 	const ref = spec.ref ?? repo.default_branch;
-	const sha = (
-		await (
-			await call(
-				`${API}${base}/commits/${encodeURIComponent(ref)}`,
-				"application/vnd.github.sha",
-			)
-		).text()
-	).trim();
+	const sha = tree.sha;
 	if (!/^[0-9a-f]{40}$/.test(sha))
 		throw new GitHubError(`GitHub sent no commit for ${ref}.`, 503);
-	const tree = await api<{
-		tree: { path: string; type: string }[];
-		truncated: boolean;
-	}>(`${base}/git/trees/${sha}?recursive=1`);
 	const paths = new Set(tree.tree.map((t) => t.path));
 	const files = tree.tree.filter((t) => t.type === "blob").map((t) => t.path);
 
@@ -331,8 +340,12 @@ async function loadFromApi(
 			Number(res.headers.get("content-length") ?? 0) > MAX_FILE_BYTES
 		)
 			return null;
-		const text = await res.text();
-		return text.length > MAX_FILE_BYTES ? null : { path, text };
+		try {
+			const text = await res.text();
+			return text.length > MAX_FILE_BYTES ? null : { path, text };
+		} catch {
+			return null;
+		}
 	};
 
 	const readmePath = README_FOLDERS.flatMap((folder) =>
@@ -356,12 +369,6 @@ async function loadFromApi(
 			`${repo.owner.login}/${repo.name} has no README in .github/, the root or docs/.`,
 			422,
 		);
-	const readme = await raw(readmePath);
-	if (!readme)
-		throw new GitHubError(
-			`The README of ${repo.owner.login}/${repo.name} could not be read.`,
-			503,
-		);
 
 	const nested = files
 		.filter(
@@ -382,6 +389,7 @@ async function loadFromApi(
 		MAX_TRANSLATIONS,
 	);
 	const wanted = [
+		readmePath,
 		...ROOT_MANIFESTS.filter((p) => paths.has(p)),
 		...nested,
 		...llmsPaths,
@@ -392,6 +400,12 @@ async function loadFromApi(
 			.filter((f): f is TextFile => f !== null)
 			.map((f) => [f.path, f]),
 	);
+	const readme = fetched.get(readmePath);
+	if (!readme)
+		throw new GitHubError(
+			`The README of ${repo.owner.login}/${repo.name} could not be read.`,
+			503,
+		);
 	const pick = (list: string[]) =>
 		list
 			.map((p) => fetched.get(p))
