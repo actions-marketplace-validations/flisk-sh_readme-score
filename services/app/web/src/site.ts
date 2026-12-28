@@ -9,7 +9,8 @@ export const SITE = {
 	/** Under 60 characters: the home page's headline and the Product Hunt tagline. */
 	tagline: "Your README, scored out of 100, with a fix for every miss",
 	/** The <title> of the home page: 10 to 70 characters, so "name: tagline" (71) is too long. */
-	homeTitle: "README Score: your README out of 100, with a fix for every miss",
+	homeTitle:
+		"Flisk README Score: your README out of 100, with a fix for every miss",
 	/** 110 to 160 characters: the meta description and the link preview text. */
 	description:
 		"Enter a GitHub repo or paste a README: a score out of 100, the sections found and missing, and a fix for each miss. No AI: same README, same score.",
@@ -17,13 +18,12 @@ export const SITE = {
 	url: "https://readme.flisk.si/",
 	repo: "https://github.com/flisk-sh/readme-score",
 	lang: "en",
-	locale: "en_US",
 	/** The organization or person behind it, for JSON-LD and the footer. */
 	author: { name: "Flisk", url: "https://flisk.sh" },
 	/** An X handle with the @, or empty. */
 	twitter: "",
 	/** Matches the background of the page in each color scheme. */
-	themeColor: { light: "#fbfaf7", dark: "#141413" },
+	themeColor: { light: "#f3f5f9", dark: "#0f131b" },
 	/** Where to report a security problem, for /.well-known/security.txt. */
 	securityContact:
 		"https://github.com/flisk-sh/readme-score/security/advisories/new",
@@ -51,7 +51,7 @@ export const SITE = {
 		},
 		{
 			q: "What is stored?",
-			a: "Nothing on disk. A repository's result is kept in memory for ten minutes, so a shared link does not ask GitHub again, then forgotten. A pasted README is scored and dropped. A failed request is logged as an error code, without the README or the repository name. No cookies.",
+			a: "Nothing about a README or a repository is kept on disk. A repository's result is kept in memory for ten minutes, so a shared link does not ask GitHub again, then forgotten. A pasted README is scored and dropped. A failed request is logged as an error code, without the README or the repository name. No cookies. MCP tool calls are counted: a tool name and a total in Cloudflare Durable Object storage, nothing about the call, public at /api/count.",
 		},
 		{
 			q: "Where do the checks come from?",

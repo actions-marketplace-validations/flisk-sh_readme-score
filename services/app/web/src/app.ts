@@ -3,6 +3,7 @@
 // API, the badge and MCP.
 import { type Context, Hono } from "hono";
 import { ASSETS } from "./assets.generated";
+import { copyFor } from "./copy";
 import {
 	GitHubError,
 	type GitHubOptions,
@@ -14,11 +15,19 @@ import {
 	clientIp,
 	type ProxyMode,
 	RateLimiter,
+	rateKey,
 	securityHeaders,
 	TtlCache,
 } from "./guard";
+import { LANG_CODES, pathIn } from "./lang";
 import { type Loaded, RepoLoader } from "./loader";
-import { handleMcp, logFailure, readmeTools } from "./mcp";
+import {
+	handleMcp,
+	isModern,
+	logFailure,
+	readmeTools,
+	versionError,
+} from "./mcp";
 import {
 	aboutPage,
 	badge,
@@ -70,11 +79,22 @@ const etagOf = (body: string) => {
 };
 
 export interface AppOptions {
+	/** Told the name of each known tool that is called (the Worker counts them). It must not throw or be waited for. */
+	onCall?: (
+		tool: string,
+		run: { waitUntil(p: Promise<unknown>): void },
+	) => void;
+	/** Seconds until everybody together may have repositories read again, or 0 (daily.ts). */
+	dayWait?: () => Promise<number>;
+	/** The number of MCP tool calls so far; undefined when it cannot be read. */
+	totalCalls?: () => Promise<number | undefined>;
 	/** The address people use, ending in a slash. Without it, each request's own address (see baseOf). */
 	publicUrl?: string;
 	proxy?: ProxyMode;
 	/** Fresh GitHub reads, API and MCP calls per client per minute. */
 	callsPerMinute?: number;
+	/** Repositories read from GitHub per client per hour. */
+	readsPerHour?: number;
 	/** The date sitemap.xml gives as lastmod: when this build started. */
 	builtAt?: Date;
 	/** How to reach GitHub: a token, and a fetch to replace in tests. */
@@ -103,11 +123,13 @@ const typeParam = (v: string | undefined): ProjectType | undefined =>
 export function createApp(options: AppOptions = {}) {
 	const proxy = options.proxy ?? "none";
 	const limit = new RateLimiter(options.callsPerMinute ?? 120, 60 * 1000);
+	// Everybody shares the reads of a day (daily.ts), so one address gets a small part of them in an hour.
+	const reads = new RateLimiter(options.readsPerHour ?? 300, 60 * 60 * 1000);
 	const lastmod = (options.builtAt ?? new Date()).toISOString().slice(0, 10);
 	const files = loadAssets();
 	const websiteOptions =
 		options.github?.website === false ? {} : (options.github?.website ?? {});
-	const loader = new RepoLoader(options.github);
+	const loader = new RepoLoader(options.github, options.dayWait);
 	const scoreCache = new TtlCache<Report>(SCORE_CACHE_MS, SCORE_CACHE_ENTRIES);
 	const { badgeCache } = options;
 	const refreshingBadges = new Set<string>();
@@ -154,7 +176,11 @@ export function createApp(options: AppOptions = {}) {
 		spec: RepoSpec,
 		fresh = false,
 	): Promise<Loaded | undefined> =>
-		loader.get(spec, () => limited(c) === 0, fresh);
+		loader.get(
+			spec,
+			() => limited(c) === 0 && reads.hit(rateKey(clientOf(c))) === 0,
+			fresh,
+		);
 	const busy =
 		"Too many repositories at once from here, or GitHub is busy. Wait a minute and try again, or paste the README.";
 
@@ -191,36 +217,37 @@ export function createApp(options: AppOptions = {}) {
 	app.get("/ready", (c) => c.json({ ready: true }));
 
 	// Pages
-	app.get("/", (c) => {
-		c.header("cache-control", "public, max-age=300");
-		return c.html(homePage(baseOf(c)));
-	});
-	app.get("/about", (c) => {
-		c.header("cache-control", "public, max-age=300");
-		return c.html(aboutPage(baseOf(c)));
-	});
-	app.get("/checks", (c) => {
-		c.header("cache-control", "public, max-age=300");
-		return c.html(checksPage(baseOf(c)));
-	});
-	app.get("/check", (c) => {
-		const value = c.req.query("repo") ?? "";
-		const spec = parseRepo(value);
-		if (!spec)
-			return c.html(
-				homePage(baseOf(c), {
-					error:
-						"That is not a GitHub repository. Enter owner/name or a github.com address, or paste the README.",
-					value,
-				}),
-				400,
+	for (const lang of LANG_CODES) {
+		const at = (path: string) => `/${pathIn(lang, path)}`;
+		app.get(at(""), (c) => {
+			c.header("cache-control", "public, max-age=300");
+			return c.html(homePage(baseOf(c), {}, lang));
+		});
+		app.get(at("about"), (c) => {
+			c.header("cache-control", "public, max-age=300");
+			return c.html(aboutPage(baseOf(c), lang));
+		});
+		app.get(at("checks"), (c) => {
+			c.header("cache-control", "public, max-age=300");
+			return c.html(checksPage(baseOf(c), lang));
+		});
+		// The form. The result it leads to is the same English page from every language.
+		app.get(at("check"), (c) => {
+			const value = c.req.query("repo") ?? "";
+			const spec = parseRepo(value);
+			if (!spec)
+				return c.html(
+					homePage(baseOf(c), { error: copyFor(lang).badRepo, value }, lang),
+					400,
+				);
+			const type = typeParam(c.req.query("type"));
+			return c.redirect(
+				`${rootOf(c)}/${specPath(spec)}${type ? `?type=${type}` : ""}`,
+				303,
 			);
-		const type = typeParam(c.req.query("type"));
-		return c.redirect(
-			`${rootOf(c)}/${specPath(spec)}${type ? `?type=${type}` : ""}`,
-			303,
-		);
-	});
+		});
+	}
+	app.get("/fr", (c) => c.redirect(`${rootOf(c)}/fr/`, 301));
 	app.post("/paste", async (c) => {
 		if (Number(c.req.header("content-length") ?? 0) > MAX_PASTE_BYTES * 2)
 			return c.html(
@@ -254,6 +281,7 @@ export function createApp(options: AppOptions = {}) {
 					...(type ? { type } : {}),
 					...(site ? { website: site } : {}),
 				}),
+				{ readme },
 			),
 		);
 	});
@@ -264,10 +292,12 @@ export function createApp(options: AppOptions = {}) {
 		return c.text(robotsTxt(baseOf(c)));
 	});
 	app.get("/sitemap.xml", (c) => {
-		const paths = ["", "about", "checks", ...SITE.examples];
-		return c.body(sitemapXml(baseOf(c), paths, lastmod), 200, {
-			"content-type": "application/xml; charset=utf-8",
-		});
+		const translated = ["", "about", "checks"];
+		return c.body(
+			sitemapXml(baseOf(c), translated, [...SITE.examples], lastmod),
+			200,
+			{ "content-type": "application/xml; charset=utf-8" },
+		);
 	});
 	app.get("/llms.txt", (c) =>
 		c.text(
@@ -280,7 +310,7 @@ export function createApp(options: AppOptions = {}) {
 				{
 					name: "JSON API",
 					path: "api/score?repo=flisk-sh/flisk-cli",
-					note: "the same report as JSON; POST {readme} for Markdown",
+					note: "the same report as JSON; POST {readme} for Markdown. Described in https://readme.flisk.si/openapi.json (OpenAPI 3.1)",
 				},
 				{
 					name: "MCP server",
@@ -392,7 +422,11 @@ export function createApp(options: AppOptions = {}) {
 			if (r === undefined)
 				return c.json({ error: busy }, 429, { "retry-after": "60" });
 			if (r instanceof GitHubError)
-				return c.json({ error: r.message }, r.status);
+				return c.json(
+					{ error: r.message },
+					r.status,
+					r.retryAfter ? { "retry-after": String(r.retryAfter) } : {},
+				);
 			report = r;
 			if (!fresh) scoreCache.set(key, report);
 		}
@@ -480,7 +514,8 @@ export function createApp(options: AppOptions = {}) {
 						// A transient failure or an unavailable read slot cannot replace a usable old badge.
 						if (
 							!result ||
-							(result instanceof GitHubError && result.status === 503)
+							(result instanceof GitHubError &&
+								(result.status === 503 || result.status === 429))
 						)
 							return;
 						const report = result instanceof GitHubError ? null : result;
@@ -551,6 +586,14 @@ export function createApp(options: AppOptions = {}) {
 			),
 		);
 	});
+	// What GEL's endowment check reads: the number of MCP tool calls so far.
+	app.get("/api/count", async (c) => {
+		const made = await options.totalCalls?.();
+		return made === undefined
+			? c.json({ error: "Count unavailable" }, 503)
+			: c.json({ made });
+	});
+
 	app.get("/mcp", (c) =>
 		c.text("Send MCP requests with POST.", 405, { allow: "POST" }),
 	);
@@ -578,7 +621,26 @@ export function createApp(options: AppOptions = {}) {
 				400,
 			);
 		}
-		const answer = await handleMcp(body, tools);
+		const headers = {
+			version: c.req.header("mcp-protocol-version"),
+			method: c.req.header("mcp-method"),
+		};
+		const refused = versionError(body, headers);
+		if (refused) return c.json(refused, 400);
+		// GEL's own checks (user agent "gel-...") are not someone using a tool.
+		let run: { waitUntil(p: Promise<unknown>): void } | undefined;
+		try {
+			run = c.executionCtx; // throws where there is none (the Bun server)
+		} catch {}
+		const ours = c.req.header("user-agent")?.startsWith("gel-");
+		const answer = await handleMcp(
+			body,
+			tools,
+			isModern(body, headers),
+			run && !ours && options.onCall
+				? (tool) => options.onCall?.(tool, run)
+				: undefined,
+		);
 		return answer === undefined ? c.body(null, 202) : c.json(answer);
 	});
 
@@ -588,7 +650,9 @@ export function createApp(options: AppOptions = {}) {
 		const spec = parseRepo(requested);
 		if (!spec) return c.html(notFoundPage(baseOf(c)), 404);
 		const type = typeParam(c.req.query("type"));
-		const loaded = await load(c, spec);
+		// ?fresh=1 is "score it again" after a push: GitHub is asked again and nothing is kept.
+		const fresh = c.req.query("fresh") === "1";
+		const loaded = await load(c, spec, fresh);
 		if (loaded === undefined)
 			return c.html(errorPage(baseOf(c), busy, specPath(spec)), 429);
 		if (loaded instanceof GitHubError)
@@ -608,10 +672,11 @@ export function createApp(options: AppOptions = {}) {
 				`${rootOf(c)}/${canonical}${type ? `?type=${type}` : ""}`,
 				301,
 			);
-		c.header("cache-control", "public, max-age=600");
+		c.header("cache-control", fresh ? "no-store" : "public, max-age=600");
 		return c.html(
 			resultPage(baseOf(c), score({ ...input, ...(type ? { type } : {}) }), {
 				path: canonical,
+				readme: input.readme,
 			}),
 		);
 	};

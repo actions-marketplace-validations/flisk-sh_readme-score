@@ -4,6 +4,7 @@
 // limit does not count. Only those two hosts are fetched, and owner, repository and ref are checked against GitHub's
 // own name rules first, so an address cannot send the server anywhere else.
 
+import { llmsTxtPaths, nestedManifestPaths } from "./readme/paths";
 import { translationPaths } from "./readme/quickstart";
 import type { ReadmeInput } from "./readme/score";
 import type { TextFile } from "./readme/tagline";
@@ -71,24 +72,34 @@ export const specPath = (s: RepoSpec) =>
 export class GitHubError extends Error {
 	constructor(
 		message: string,
-		/** The status the page answers with: 404 not found, 422 no README, 503 rate limit or GitHub down. */
-		readonly status: 404 | 422 | 503,
+		/** The status the page answers with: 404 not found, 422 no README, 503 rate limit or GitHub down, 429 the day is used up. */
+		readonly status: 404 | 422 | 429 | 503,
 		/** True when GitHub's API limit for this server is used up, so the raw files are read instead. */
 		readonly rateLimited = false,
 		/** What the log records for this failure. Fixed words only: never a repository name or a message. */
 		readonly code: string = rateLimited
 			? "rate_limit"
-			: { 404: "not_found", 422: "no_readme", 503: "github_unavailable" }[
-					status
-				],
+			: {
+					404: "not_found",
+					422: "no_readme",
+					429: "day_used_up",
+					503: "github_unavailable",
+				}[status],
+		/** Seconds to wait, when that is known. */
+		readonly retryAfter?: number,
 	) {
 		super(message);
 	}
 }
 
+/** The failure code for a token GitHub answers 401 to. */
+export const TOKEN_REJECTED = "token_rejected";
+
 export interface GitHubOptions {
 	/** A token raises the limit from 60 to 5,000 API calls an hour. A fine-grained token with no permissions is enough. */
 	token?: string;
+	/** Called when GitHub refuses the token (expired or revoked), so the owner can see it in the log. */
+	onTokenRejected?: () => void;
 	fetch?: typeof fetch;
 	timeoutMs?: number;
 	/** How the product's website is read; false leaves it out. */
@@ -153,7 +164,8 @@ async function pool<T, R>(
  * The repository's files for the checks. When GitHub's API limit for this server is used up (an IP shared with other
  * hosts can spend it before this server asks), the README and manifests are read from raw.githubusercontent.com at
  * the ref instead, which that limit does not count. That read has no file tree and no About description, so the checks
- * that need them are skipped and the report says why.
+ * that need them are skipped and the report says why. A token GitHub refuses is dropped and the read starts again
+ * without it, so an expired token costs the higher limit and not the report.
  */
 export async function loadRepo(
 	spec: RepoSpec,
@@ -167,6 +179,10 @@ export async function loadRepo(
 		const folder = /^(main|master)\//.exec(spec.ref ?? "");
 		if (folder && e instanceof GitHubError && e.status === 404)
 			return loadRepo({ ...spec, ref: folder[1] }, options);
+		if (e instanceof GitHubError && e.code === TOKEN_REJECTED) {
+			options.onTokenRejected?.();
+			return loadRepo(spec, { ...options, token: undefined });
+		}
 		if (e instanceof GitHubError && e.rateLimited)
 			return loadFromRaw(spec, options);
 		throw e;
@@ -279,6 +295,13 @@ async function loadFromApi(
 			);
 		if (res.status === 409)
 			throw new GitHubError(`${spec.owner}/${spec.name} is empty.`, 422);
+		if (res.status === 401 && options.token)
+			throw new GitHubError(
+				"GitHub refused this server's token.",
+				503,
+				false,
+				TOKEN_REJECTED,
+			);
 		if (res.status === 403 || res.status === 429) {
 			const reset = Number(res.headers.get("x-ratelimit-reset"));
 			const at = reset
@@ -370,20 +393,8 @@ async function loadFromApi(
 			422,
 		);
 
-	const nested = files
-		.filter(
-			(p) =>
-				/^[^/]+\/package\.json$/.test(p) &&
-				!/^(?:node_modules|examples?|test|tests|fixtures)\//.test(p),
-		)
-		.sort()
-		.slice(0, MAX_NESTED_MANIFESTS);
-	const llmsPaths = files
-		.filter(
-			(p) => /(?:^|\/)llms(?:-full)?\.txt$/.test(p) && p.split("/").length <= 4,
-		)
-		.sort()
-		.slice(0, MAX_LLMS_FILES);
+	const nested = nestedManifestPaths(files, MAX_NESTED_MANIFESTS);
+	const llmsPaths = llmsTxtPaths(files, MAX_LLMS_FILES);
 	const translations = translationPaths(files, readmePath).slice(
 		0,
 		MAX_TRANSLATIONS,

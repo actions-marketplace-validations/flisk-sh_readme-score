@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { createApp } from "../src/app";
 import { ASSETS } from "../src/assets.generated";
+import { ICONS as DELIVERED } from "../src/icons.generated";
 import { ICONS } from "../src/seo";
 import { SITE } from "../src/site";
 import { fakeGitHub, ROWCOUNT } from "./helpers";
@@ -14,6 +15,10 @@ const page = async (path: string) => (await app.request(path)).text();
 const attr = (html: string, re: RegExp) => html.match(re)?.[1];
 
 describe("site.ts", () => {
+	it("names Flisk in the title of the home page", async () => {
+		expect(await page("/")).toMatch(/<title>[^<]*Flisk/);
+	});
+
 	it("keeps the tagline and description at lengths search results show whole", () => {
 		expect(SITE.tagline.length).toBeLessThanOrEqual(60);
 		expect(SITE.description.length).toBeGreaterThanOrEqual(110);
@@ -107,7 +112,7 @@ describe("files for crawlers", () => {
 		);
 		expect(xml).toContain("<loc>https://tool.test/checks</loc>");
 		expect(xml).toContain("<loc>https://tool.test/flisk-sh/flisk-cli</loc>");
-		expect(xml.match(/<url>/g)).toHaveLength(3 + SITE.examples.length);
+		expect(xml.match(/<url>/g)).toHaveLength(6 + SITE.examples.length);
 	});
 
 	it("llms.txt, the manifest and security.txt", async () => {
@@ -192,5 +197,13 @@ describe("the MCP Server Card", () => {
 		const info = (await init.json()).result.serverInfo;
 		expect(JSON.parse(a).title).toBe(info.title);
 		expect(JSON.parse(a).version).toBe(info.version);
+	});
+});
+
+describe("icons", () => {
+	it("serves the icon files that flisk-sh/flisk-emoji delivers, and no others", () => {
+		const { "og.png": _share, ...icons } = ASSETS;
+		expect(icons).toEqual(DELIVERED);
+		expect(Object.keys(DELIVERED).length).toBe(6);
 	});
 });

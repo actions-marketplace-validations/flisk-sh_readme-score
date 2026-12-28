@@ -1,5 +1,9 @@
 # Deploy README Score at readme.flisk.si (free)
 
+Merging to `main` deploys it: `.github/workflows/deploy.yml` runs the shared `flisk-sh/.github` deploy-worker workflow
+(tests, `wrangler deploy` from `services/app/web`, then a check of the live URL). The command below is for a first
+deploy or a manual one.
+
 README Score online is one Cloudflare Worker on the free plan: the same Hono app as the Bun server, started from [`services/app/web/src/worker.ts`](services/app/web/src/worker.ts) and configured in [`services/app/web/wrangler.toml`](services/app/web/wrangler.toml). No database. One optional secret: `GITHUB_TOKEN`.
 
 It moved off Render's free plan: every free Render service in the workspace shares one pool of instance hours, and when the pool ran out, Render suspended them all until the next month. The root [`Dockerfile`](Dockerfile) still builds the same app as a container for any other host (Fly, Railway, your own server); the live site does not use it.
@@ -32,6 +36,8 @@ Without it, the whole Worker shares GitHub's 60 calls an hour, which is 20 repos
 
 1. GitHub → Settings → Developer settings → Fine-grained tokens → public repositories, read-only, no permissions.
 2. From `services/app/web`: `bunx wrangler@4 secret put GITHUB_TOKEN`, and paste the token.
+
+When the token expires or is revoked, scoring keeps working without it, at the lower limit. Workers Logs then shows `{"event":"failure","code":"token_rejected"}`: repeat the two steps above with a new token.
 
 For local runs of the Worker (`bunx wrangler@4 dev`), put it in `services/app/web/.dev.vars` as `GITHUB_TOKEN=...`. That file is git-ignored; never commit it.
 

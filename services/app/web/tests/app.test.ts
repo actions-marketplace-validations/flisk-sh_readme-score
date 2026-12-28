@@ -24,6 +24,31 @@ const form = (fields: Record<string, string>) => ({
 	body: new URLSearchParams(fields).toString(),
 });
 
+describe("finishing a score", () => {
+	it("opens with one fix, the score it leads to, a link to score again and the badge to keep", async () => {
+		const res = await app.request("/acme/bare");
+		expect(res.headers.get("cache-control")).toBe("public, max-age=600");
+		const html = await res.text();
+		expect(html).toContain('class="next" id="next"');
+		expect(html).toContain("Fix this first");
+		expect(html).toContain('href="/acme/bare?fresh=1">score it again');
+		expect(html).toContain('class="next keep" id="badge"');
+		expect(html).toContain(
+			"[![README score](https://tool.test/badge/acme/bare.svg)](https://tool.test/acme/bare)",
+		);
+		// The badge comes before the long lists.
+		expect(html.indexOf('id="badge"')).toBeLessThan(
+			html.indexOf("<h2>Every check</h2>"),
+		);
+	});
+
+	it("asks GitHub again and keeps nothing for ?fresh=1", async () => {
+		const res = await app.request("/acme/bare?fresh=1");
+		expect(res.status).toBe(200);
+		expect(res.headers.get("cache-control")).toBe("no-store");
+	});
+});
+
 describe("pages", () => {
 	it("serves the home page with a policy that allows only the Flisk bar script", async () => {
 		const res = await app.request("/");
@@ -148,6 +173,27 @@ describe("pages", () => {
 		const lib = await (await app.request("/acme/bare?type=library")).text();
 		expect(lib).toContain("<b>Library</b>");
 		expect(lib).toContain("Type chosen on this page.");
+	});
+
+	it("draws the README with marks that lead to its numbered fixes", async () => {
+		const html = await (await app.request("/acme/bare")).text();
+		expect(html).toContain('<svg class="sheet"');
+		const targets = [...html.matchAll(/href="#(fix-\d+)"/g)].map((m) => m[1]);
+		expect(targets.length).toBeGreaterThan(0);
+		for (const id of targets) expect(html).toContain(`<li id="${id}">`);
+		// The home page's sample has marks but no fixes to link to.
+		const home = await (await app.request("/")).text();
+		expect(home).toContain('class="s-mark"');
+		expect(home).not.toContain('href="#fix-');
+	});
+
+	it("says what the first fixes would do to the score", async () => {
+		const html = await (await app.request("/acme/bare")).text();
+		expect(html).toMatch(
+			/The first 3 of \d+ fixes would take it to <b>\d+<\/b>\./,
+		);
+		const done = await (await app.request("/acme/rowcount")).text();
+		expect(done).toContain("Every check that applies passes.");
 	});
 
 	it("redirects another spelling of a repository to GitHub's own", async () => {

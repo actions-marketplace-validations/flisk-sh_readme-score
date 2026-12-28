@@ -1,5 +1,6 @@
 {
   "mode": "block",
+  "finished": { "what": "Scored a README", "event": ["score_readme"] },
   "guards": {
     "secret-scan": "block",
     "pinned-actions": "block",
@@ -57,20 +58,54 @@
     "legal-pages": "report",
     "repeat-fix": "report",
     "crawl-trap": "report",
-    "agent-surface": "report"
+    "agent-surface": "report",
+    "mcp-server": "block",
+    "os-command-path": "report",
+    "js-regex-backtracking": "report",
+    "conflict-markers": "report",
+    "docker-hardening": "report",
+    "workflow-global-install": "report",
+    "workflow-job-permissions": "report",
+    "bidi-chars": "report",
+    "html-sanitization": "report",
+    "directory-policy": "report",
+    "privacy-page": "report",
+    "hardcoded-ip": "report",
+    "shell-install-scripts": "report",
+    "cleartext-url": "report",
+    "insecure-random": "report",
+    "docker-env-secret": "report",
+    "public-tmp-dir": "report",
+    "sri-integrity": "report",
+    "docker-pip-binary": "report",
+    "vite-client-types": "report",
+    "endowment": "report",
+    "shared-files": "block",
+    "workflow-pipe-to-shell": "report",
+    "third-party-hosts": "report",
+    "shared-legal-pages": "report",
+    "crawl-loop": "report",
+    "redundant-npm-install": "report",
+    "said-untested": "report",
+    "browser-tests-run": "report",
+    "stale-lockfile": "report",
+    "file-url-path": "report",
+    "path-outside": "report",
+    "unread-page": "report",
+    "security-txt-expiry": "report"
   },
   "status": "production",
   "owner": "@odykyi",
   "north_star": {
     "metric": "median seconds from a repository name to a finished README score",
-    "baseline": "the first run of the same measurement (bench/baseline.json)",
+    "baseline": "the first run of the same measurement (docs/bench/baseline.json)",
     "target": {
       "ratio": 1.5,
       "better": "lower"
     },
-    "result": "bench/north-star.json",
-    "evidence": "bench/README.md",
-    "measure": "node bench/north-star.mjs",
+    "result": "docs/bench/north-star.json",
+    "evidence": "docs/bench/README.md",
+    "measure": "node docs/bench/north-star.mjs",
     "max_age_days": 30
   },
   "brief": {
@@ -105,5 +140,13 @@
       "metric": "pull requests merged in 30 days",
       "target": 10
     }
+  },
+  "mcp_server": {
+    "url": "https://readme.flisk.si/mcp",
+    "max_age_days": 7
+  },
+  "endowment": {
+    "unit": "MCP tool calls",
+    "count": "https://readme.flisk.si/api/count"
   }
 }

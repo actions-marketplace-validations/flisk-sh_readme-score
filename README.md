@@ -1,6 +1,6 @@
 # README Score: your README, scored out of 100, with a fix for every miss
 
-![The result for flisk-sh/flisk-cli: 89 out of 100, grade B, and the failing checks first, each with its line and its fix](docs/result.png)
+![The result for flisk-sh/flisk-cli: 90 out of 100, grade A, the points of each group, and the README drawn with a numbered mark at each line to fix](docs/result.png)
 
 Enter a GitHub repository or paste a README, and get a score out of 100 plus a fix for
 each miss. The result also lists the sections found and missing. It runs at [readme.flisk.si](https://readme.flisk.si/).
@@ -85,7 +85,7 @@ version runs that package instead). Outputs: `score`, `grade`, `passed`, `report
 
 ## Prerequisites
 
-- [Bun](https://bun.sh/) 1.4 or newer (`bun --version`; CI runs 1.4.3). Nothing else: no database and no API key.
+- [Bun](https://bun.sh/) 1.4 or newer (`bun --version`; CI runs 1.4.3). Nothing else: no database and no API key. (The deployed Worker keeps one thing: a count of MCP tool calls, a tool name and a total in a Durable Object, `GET /api/count`.)
 - For `flisk up` only: Docker, Tilt and the [Flisk CLI](https://github.com/flisk-sh/flisk-cli).
 
 ## Installation
@@ -146,6 +146,8 @@ All optional.
 - The badge in your own README: `[![README score](https://readme.flisk.si/badge/<owner>/<repo>.svg)](https://readme.flisk.si/<owner>/<repo>)`
 - From an AI assistant: `claude mcp add --transport http readme-score https://readme.flisk.si/mcp`, then ask it to score
   a repository.
+
+<a href="https://mcps.flisk.si/#readme-score"><img width="380" height="200" src="https://mcps.flisk.si/card/readme-score.svg" alt="Improve My README MCP server"></a>
 
 ## Troubleshooting
 

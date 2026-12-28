@@ -1,11 +1,11 @@
 # Production image (Render, Fly, Railway or any container host). `flisk up` does not use this file: locally, Flisk
 # builds its own image from services/app/web/service.json.
-FROM oven/bun:1.4-slim
+FROM oven/bun:1.5-slim
 ENV NODE_ENV=production
 WORKDIR /app
 
 COPY services/app/web/package.json ./
-RUN bun install --production
+RUN bun install --ignore-scripts --production
 # Bun runs the TypeScript as is.
 COPY services/app/web/src ./src
 COPY services/app/web/tsconfig.json ./
